@@ -156,6 +156,10 @@ class AndroidTvProvider(private val vault: Vault) : RemoteProvider {
         send(AndroidTvProtocol.app(shortcut))
     }
     override suspend fun text(value: String) {keyboardManual(state.value.ime.session,value)}
+    override suspend fun typeKey(code:Int):Boolean=withContext(Dispatchers.IO) {
+        if(state.value.phase!=Phase.READY)return@withContext false
+        send(Wire.bytes(10,Wire.message(Wire.int(1,code),Wire.int(2,KeyDirection.SHORT.wire))));true
+    }
 
     private fun publishIme(request:TvKeyboardRequest?=null,show:Boolean=false,connection:Long=imeConnection) {
         if(imeFence.currentConnection()!=connection)return

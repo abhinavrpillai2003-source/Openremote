@@ -70,7 +70,30 @@ import com.luma.remote.ui.*
     val strings=LocalContext.current.resources
 
     if(caps.commands.none { it in setOf(Command.UP,Command.DOWN,Command.LEFT,Command.RIGHT,Command.OK) })return
-    Box(Modifier.size(size).clip(CircleShape).background(Brush.radialGradient(listOf(Raised,Panel))).border(1.dp,MaterialTheme.colorScheme.outline,CircleShape),contentAlignment=Alignment.Center) {
+    // The whole quarter of the ring works as its arrow, not only the small arrow button.
+    val haptic=LocalHapticFeedback.current
+    val lifecycle=LocalLifecycleOwner.current
+    val ringToken=remember { Any() }
+    DisposableEffect(vm,lifecycle) {
+        val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_PAUSE)vm.stopHold(ringToken) }
+        lifecycle.lifecycle.addObserver(observer)
+        onDispose { lifecycle.lifecycle.removeObserver(observer);vm.stopHold(ringToken) }
+    }
+    val okRadius=if(size<200.dp)36.dp else 40.dp
+    Box(Modifier.size(size).clip(CircleShape).background(Brush.radialGradient(listOf(Raised,Panel))).border(1.dp,MaterialTheme.colorScheme.outline,CircleShape).pointerInput(vm,caps,okRadius) {
+        detectTapGestures(onPress={ position ->
+            val radius=this@pointerInput.size.width/2f
+            val dx=position.x-radius
+            val dy=position.y-this@pointerInput.size.height/2f
+            val distance=kotlin.math.hypot(dx,dy)
+            val command=GestureNavigation.direction(dx,dy)
+            if(distance>okRadius.toPx() && distance<=radius && command in caps.commands) {
+                if(vm.haptics)haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                vm.startHold(ringToken,command)
+                try { tryAwaitRelease() } finally { vm.stopHold(ringToken) }
+            }
+        })
+    },contentAlignment=Alignment.Center) {
         val directions=listOf(Triple(Command.UP,Icons.Outlined.KeyboardArrowUp,Alignment.TopCenter),Triple(Command.DOWN,Icons.Outlined.KeyboardArrowDown,Alignment.BottomCenter),Triple(Command.LEFT,Icons.Outlined.KeyboardArrowLeft,Alignment.CenterStart),Triple(Command.RIGHT,Icons.Outlined.KeyboardArrowRight,Alignment.CenterEnd))
         directions.forEach { (command,icon,alignment) -> if(command in caps.commands) {
             RepeatingKey(vm,command,Modifier.align(alignment).padding(4.dp).size(target)) { Icon(icon,null,Modifier.size(30.dp),tint=MaterialTheme.colorScheme.onSurface) }

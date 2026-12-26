@@ -65,6 +65,7 @@ class RemoteViewModel(app:Application):AndroidViewModel(app) {
     private var observation:Job?=null
     private var retry:Job?=null
     private var foreground=true
+    private var everReady:String?=null
     private val holds=HoldRepeater(viewModelScope)
     private var motionToken:Any?=null
     private var motionJob:Job?=null
@@ -72,8 +73,8 @@ class RemoteViewModel(app:Application):AndroidViewModel(app) {
     private val commands=Channel<Request>(8)
     private val cm=app.getSystemService(ConnectivityManager::class.java)
     private val network=object:ConnectivityManager.NetworkCallback() {
-        override fun onLost(network:Network) { viewModelScope.launch { if(foreground && selected.value?.platform!=Platform.BLUETOOTH && selected.value!=null) { holds.stop();stopMotion(); provider?.disconnect(); remote.value=RemoteState(Phase.ERROR,"Network changed. Waiting to reconnect…",messageRes=R.string.status_network_changed_waiting_to_reconnect) } } }
-        override fun onAvailable(network:Network) { viewModelScope.launch { delay(800); if(foreground && selected.value!=null && selected.value?.platform!=Platform.BLUETOOTH && remote.value.phase in setOf(Phase.ERROR,Phase.DISCONNECTED))reconnect() } }
+        override fun onLost(network:Network) { viewModelScope.launch { if(selected.value?.platform!=Platform.BLUETOOTH && selected.value!=null) { holds.stop();stopMotion(); provider?.disconnect(); remote.value=RemoteState(Phase.ERROR,"Network changed. Waiting to reconnect…",messageRes=R.string.status_network_changed_waiting_to_reconnect) } } }
+        override fun onAvailable(network:Network) { viewModelScope.launch { delay(800); if(selected.value!=null && selected.value?.platform!=Platform.BLUETOOTH && remote.value.phase in setOf(Phase.ERROR,Phase.DISCONNECTED))reconnect() } }
     }
     init {
         cm.registerDefaultNetworkCallback(network)
@@ -104,10 +105,10 @@ class RemoteViewModel(app:Application):AndroidViewModel(app) {
             p.state.collect { state ->
                 remote.value=state
                 if(state.phase!=Phase.READY) { holds.stop();stopMotion() }
-                if(state.phase==Phase.READY && !wasReady) { wasReady=true; vault.save(tv); saved.value=vault.saved(); ui.edit().putString("last-tv",tv.id).apply() }
-                if(state.phase==Phase.ERROR && state.retryable && wasReady && foreground && tv.platform!=Platform.BLUETOOTH) {
+                if(state.phase==Phase.READY && !wasReady) { wasReady=true; everReady=tv.id; vault.save(tv); saved.value=vault.saved(); ui.edit().putString("last-tv",tv.id).apply() }
+                if(state.phase==Phase.ERROR && state.retryable && everReady==tv.id && tv.platform!=Platform.BLUETOOTH) {
                     wasReady=false
-                    retry?.cancel(); retry=viewModelScope.launch { delay(2000); if(foreground && provider===p) connect(tv) }
+                    retry?.cancel(); retry=viewModelScope.launch { delay(3000); if(provider===p) connect(tv) }
                 }
             }
         }
@@ -209,6 +210,11 @@ class RemoteViewModel(app:Application):AndroidViewModel(app) {
         val unique=items.distinctBy { it.url };vault.saveShortcuts(tv.id,unique); shortcuts.value=unique
     }
     fun pair(code:String) { if(pairingBusy.value)return; pairingBusy.value=true; viewModelScope.launch { try { provider?.pair(code) } catch(e:CancellationException) { throw e } catch(_:IllegalArgumentException) { notice.value=strings.getString(R.string.status_code_does_not_match_enter_the_six_characters_shown_on_this_tv_0_9) } catch(_:Exception) { notice.value=strings.getString(R.string.status_pairing_expired_or_was_rejected_reconnect_to_try_again) } finally { pairingBusy.value=false } } }
+    suspend fun typeKey(code:Int):Boolean {
+        val p=provider ?: return false
+        if(!foreground || remote.value.phase!=Phase.READY)return false
+        return try {p.typeKey(code)} catch(e:CancellationException) {throw e} catch(_:Exception) {false}
+    }
     suspend fun text(value:String,session:Long?=null):Boolean {
         val p=provider ?: return false
         if(remote.value.phase!=Phase.READY || !remote.value.capabilities.text)return false
@@ -266,14 +272,17 @@ class RemoteViewModel(app:Application):AndroidViewModel(app) {
         }
     }
     fun bonded():List<TvDevice> = BluetoothProvider(getApplication()).bonded()
-    fun pause() { foreground=false;setupProvider?.disconnect(); holds.stop();stopMotion(); while(commands.tryReceive().isSuccess) { }; retry?.cancel(); connection?.cancel(); observation?.cancel(); provider?.disconnect(); remote.value=RemoteState(Phase.DISCONNECTED,"Connection paused while OpenTV-Remote is in the background",messageRes=R.string.status_connection_paused_while_opentv_remote_is_in_the_background); discovery.stop() }
+    fun pause() { foreground=false;setupProvider?.disconnect(); holds.stop();stopMotion(); while(commands.tryReceive().isSuccess) { }
+        // Network TVs stay connected in the background; Bluetooth still disconnects.
+        if(selected.value?.platform!=Platform.BLUETOOTH) { discovery.stop();return }
+        retry?.cancel(); connection?.cancel(); observation?.cancel(); provider?.disconnect(); remote.value=RemoteState(Phase.DISCONNECTED,"Connection paused while OpenTV-Remote is in the background",messageRes=R.string.status_connection_paused_while_opentv_remote_is_in_the_background); discovery.stop() }
     fun resume() { foreground=true;
         setupProvider?.let { setup ->
             runCatching { setup.resumePairing() }.onFailure { bluetoothSetup.value=RemoteState(Phase.ERROR,"Could not restore phone HID. Check Nearby devices permission, then retry setup.",messageRes=R.string.status_could_not_restore_phone_hid_check_nearby_devices_permission_then) }
             // Keep the pairing sheet visible; reconnecting the previous TV would dispose its HID owner.
             return
         }
-        if(selected.value!=null && remote.value.phase==Phase.DISCONNECTED)reconnect() }
+        if(selected.value!=null && remote.value.phase in setOf(Phase.DISCONNECTED,Phase.ERROR))reconnect() }
     override fun onCleared() { endBluetoothSetup(); holds.stop();stopMotion(); cm.unregisterNetworkCallback(network); connection?.cancel(); observation?.cancel(); provider?.disconnect(); discovery.close(); commands.close() }
     companion object {
         fun limitation(p:Platform)=when(p) {

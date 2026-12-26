@@ -27,6 +27,7 @@ interface RemoteProvider {
     suspend fun endHold(command:Command) {}
     suspend fun launchApp(shortcut: AppShortcut) { error("App shortcuts are unavailable") }
     suspend fun text(value: String) { error("Text entry is unavailable") }
+    suspend fun typeKey(code:Int):Boolean = false
     suspend fun keyboardEdit(session:Long,value:TvImeValue,composing:Boolean,revision:Long,baseVersion:Long):Boolean = false
     suspend fun keyboardManual(session:Long,value:String):Boolean = false
     suspend fun keyboardEnter(session:Long,revision:Long):Boolean = false

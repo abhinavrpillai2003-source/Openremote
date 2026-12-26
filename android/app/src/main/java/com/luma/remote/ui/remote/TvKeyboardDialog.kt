@@ -32,6 +32,17 @@ import com.luma.remote.protocol.*
 import com.luma.remote.ui.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+// Android key codes, so letters arrive like presses on a physical keyboard.
+private fun typingKeyCode(c:Char):Int?=when(c) {
+    in 'a'..'z' -> 29+(c-'a')
+    in '0'..'9' -> 7+(c-'0')
+    ' ' -> 62; ',' -> 55; '.' -> 56; '-' -> 69; '=' -> 70; ';' -> 74; '\'' -> 75
+    '/' -> 76; '@' -> 77; '+' -> 81; '#' -> 18; '*' -> 17
+    else -> null
+}
 
 @Composable internal fun TvKeyboardDialog(vm:RemoteViewModel,onDismiss:()->Unit) {
     val strings=LocalContext.current.resources
@@ -49,7 +60,11 @@ import kotlinx.coroutines.launch
     var customKeyboard by rememberSaveable(ime.session) { mutableStateOf(false) }
     var shifted by remember(ime.session) { mutableStateOf(false) }
     var symbols by remember(ime.session) { mutableStateOf(false) }
-    val effectivePrivate=privateInput || ime.mode==TvImeMode.PRIVATE
+    var typeLive by rememberSaveable { mutableStateOf(true) }
+    val canKeyType=!live && selected?.platform==Platform.ANDROID_TV && ime.mode!=TvImeMode.CONFLICT
+    val keyMode=canKeyType && typeLive
+    val typingLock=remember { Mutex() }
+    val effectivePrivate=ime.mode==TvImeMode.PRIVATE || (!keyMode && privateInput)
     val focus=remember(ime.session,editorBasis) { FocusRequester() }
     val scope=rememberCoroutineScope()
     var sending by remember { mutableStateOf(false) }
@@ -84,6 +99,7 @@ import kotlinx.coroutines.launch
             }
         }
         fun enter() {
+            if(keyMode) { scope.launch { typingLock.withLock { if(!vm.typeKey(66))feedback="Could not reach the TV" } };return }
             if(entering)return
             val session=ime.session;val basis=editorBasis
             val commit=value.composition!=null
@@ -104,7 +120,23 @@ import kotlinx.coroutines.launch
             if(customKeyboard)keyboard?.hide() else keyboard?.show()
         }
         fun applyEditedText(next:TextFieldValue) {
+            val previous=value.text
             value=next;feedback=null
+            if(keyMode) {
+                val common=previous.commonPrefixWith(next.text).length
+                val deletes=previous.length-common
+                val added=next.text.substring(common)
+                val session=ime.session
+                scope.launch { typingLock.withLock {
+                    var ok=true
+                    repeat(deletes) { ok=vm.typeKey(67) && ok }
+                    added.forEach { c ->
+                        val code=typingKeyCode(c)
+                        ok=(if(code!=null)vm.typeKey(code) else vm.text(c.toString(),session)) && ok
+                    }
+                    if(!ok)feedback="Could not type on the TV"
+                } }
+            }
             if(live) {
                 val revision=++localRevision
                 val session=ime.session;val basis=editorBasis
@@ -135,14 +167,18 @@ import kotlinx.coroutines.launch
                         Text(strings.getString(R.string.ui_use_built_in_keyboard),Modifier.weight(1f),fontSize=13.sp)
                         Switch(customKeyboard,{customKeyboard=it},enabled=true)
                     }
-                    Text(strings.getString(when {
+                    if(canKeyType)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Text("Type live",Modifier.weight(1f),fontSize=13.sp)
+                        Switch(typeLive,{typeLive=it;value=TextFieldValue();feedback=null})
+                    }
+                    Text(if(keyMode)"Live typing: each letter goes to the TV" else strings.getString(when {
                         ime.mode==TvImeMode.CONFLICT -> R.string.ui_ime_conflict
                         ime.mode==TvImeMode.PRIVATE -> R.string.ui_ime_private_field
                         live && ime.pending -> R.string.ui_ime_waiting
                         live -> R.string.ui_ime_live
                         else -> R.string.ui_ime_manual
                     }),fontSize=12.sp,color=Muted)
-                    if(!live && ime.mode==TvImeMode.MANUAL && ime.clientRevision==0L)ime.value?.let { readback ->
+                    if(!live && !keyMode && ime.mode==TvImeMode.MANUAL && ime.clientRevision==0L)ime.value?.let { readback ->
                         Text(strings.getString(R.string.ui_ime_current_tv_field),fontSize=11.sp,color=Muted)
                         Text(readback.text,fontSize=12.sp,color=Muted,maxLines=3)
                     }
@@ -158,9 +194,9 @@ import kotlinx.coroutines.launch
                         }
                     },modifier=Modifier.fillMaxWidth().focusRequester(focus),label={Text(strings.getString(R.string.ui_text))},singleLine=true,readOnly=customKeyboard,
                         visualTransformation=if(!live && effectivePrivate)PasswordVisualTransformation() else VisualTransformation.None,
-                        keyboardOptions=KeyboardOptions(autoCorrectEnabled=live || !effectivePrivate,keyboardType=if(!live && effectivePrivate)KeyboardType.Password else KeyboardType.Text,imeAction=if(live)ImeAction.Go else ImeAction.Send),
-                        keyboardActions=KeyboardActions(onGo={enter()},onSend={if(live)enter() else sendManual()}),
-                        trailingIcon=if(!live){{IconButton(onClick=::sendManual,enabled=value.text.isNotEmpty() && value.text.length<=1000 && !sending && state.phase==Phase.READY) {Icon(Icons.Outlined.Send,strings.getString(R.string.ui_send_text_to_tv))}}} else null)
+                        keyboardOptions=KeyboardOptions(autoCorrectEnabled=!keyMode && (live || !effectivePrivate),keyboardType=if(!live && effectivePrivate)KeyboardType.Password else KeyboardType.Text,imeAction=if(live || keyMode)ImeAction.Go else ImeAction.Send),
+                        keyboardActions=KeyboardActions(onGo={enter()},onSend={if(live || keyMode)enter() else sendManual()}),
+                        trailingIcon=if(!live && !keyMode){{IconButton(onClick=::sendManual,enabled=value.text.isNotEmpty() && value.text.length<=1000 && !sending && state.phase==Phase.READY) {Icon(Icons.Outlined.Send,strings.getString(R.string.ui_send_text_to_tv))}}} else null)
                     }
                     if(customKeyboard) {
                         val rows=if(symbols) listOf(
@@ -182,19 +218,20 @@ import kotlinx.coroutines.launch
                                 if(!symbols)Button(onClick={shifted=!shifted},modifier=Modifier.weight(1f).height(42.dp),contentPadding=PaddingValues(0.dp)) { Text("⇧") }
                                 Button(onClick=::deleteKey,modifier=Modifier.weight(1.2f).height(42.dp),contentPadding=PaddingValues(0.dp)) { Text("⌫") }
                                 Button(onClick={insertKey(" ")},modifier=Modifier.weight(3f).height(42.dp),contentPadding=PaddingValues(0.dp)) { Text("Space",fontSize=12.sp) }
-                                Button(onClick={if(live)enter() else sendManual()},modifier=Modifier.weight(1.4f).height(42.dp),contentPadding=PaddingValues(0.dp),enabled=!sending && !entering) { Text(if(live)"Enter" else "Send",fontSize=12.sp) }
+                                Button(onClick={if(live || keyMode)enter() else sendManual()},modifier=Modifier.weight(1.4f).height(42.dp),contentPadding=PaddingValues(0.dp),enabled=!sending && !entering) { Text(if(live || keyMode)"Enter" else "Send",fontSize=12.sp) }
                             }
                         }
                     }
                     if(sending || ime.pending)LinearProgressIndicator(Modifier.fillMaxWidth())
                     if(feedback!=null)Text(feedback!!,fontSize=12.sp)
                     if(live)Text(strings.getString(R.string.ui_ime_selection_help),fontSize=11.sp,color=Muted)
-                    else Row(verticalAlignment=Alignment.CenterVertically) {
+                    else if(!keyMode)Row(verticalAlignment=Alignment.CenterVertically) {
                         Text(strings.getString(R.string.ui_ime_private_input),Modifier.weight(1f),fontSize=13.sp)
                         Switch(effectivePrivate,{privateInput=it},enabled=ime.mode!=TvImeMode.PRIVATE)
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         TextButton(onClick={
+                            if(keyMode) { applyEditedText(TextFieldValue());return@TextButton }
                             value=TextFieldValue();feedback=null
                             if(live) {val revision=++localRevision;val session=ime.session;val basis=editorBasis;scope.launch {vm.keyboardEdit(session,TvImeValue(""),false,revision,basis)}}
                         },enabled=value.text.isNotEmpty() && !sending) {Text(strings.getString(R.string.ui_clear_text))}
