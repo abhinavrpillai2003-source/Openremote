@@ -69,6 +69,9 @@ internal class AndroidImeSession {
     private var sequence=0L
     private var imeCounter=0
     private var fieldCounter=0
+    // Text is only accepted with the counters the TV announces for its active field.
+    private var announcedIme:Int?=null
+    private var announcedField:Int?=null
     private var server:TvImeValue?=null
     private var desired:TvImeValue?=null
     private var composing=false
@@ -88,15 +91,18 @@ internal class AndroidImeSession {
     private var privateContext=false
     private var safeSelection:Pair<Int,Int>?=null
     val snapshot:TvImeState get()=TvImeState(generation,revision,active,desired,if(privateContext)TvImeMode.PRIVATE else if(mode==TvImeMode.LIVE && (!counterObserved || liveDisabled))TvImeMode.MANUAL else mode,pending!=null,localRevision,externalVersion)
-    fun reset() { generation=epochs.incrementAndGet();revision++;localRevision=0;server=null;desired=null;pending=null;composing=false;active=false;mode=TvImeMode.UNAVAILABLE;counterObserved=false;imeCounter=0;fieldCounter=0;packageName=null;editorIdentity=null;fieldLabel=null;dismissed=false;retiredContexts.clear();retiredImeCounters.clear();liveDisabled=false;ambiguousShow=false;privateContext=false;safeSelection=null }
+    fun reset() { generation=epochs.incrementAndGet();revision++;localRevision=0;server=null;desired=null;pending=null;composing=false;active=false;mode=TvImeMode.UNAVAILABLE;counterObserved=false;imeCounter=0;fieldCounter=0;packageName=null;editorIdentity=null;fieldLabel=null;dismissed=false;announcedIme=null;announcedField=null;retiredContexts.clear();retiredImeCounters.clear();liveDisabled=false;ambiguousShow=false;privateContext=false;safeSelection=null }
     fun detach() { generation=epochs.incrementAndGet();revision++;localRevision=0;pending=null;desired=null;server=null;composing=false;active=false;mode=TvImeMode.UNAVAILABLE;fieldLabel=null;safeSelection=null }
     fun dismiss() {detach();dismissed=true}
     fun fallback() { pending=null;composing=false;mode=if(privateContext)TvImeMode.PRIVATE else TvImeMode.MANUAL;revision++ }
     fun manualInsertion(value:String):ByteArray {
         require(value.isNotEmpty() && value.length<=1000 && ImeRanges.validText(value))
-        val selection=safeSelection ?: return AndroidTvProtocol.text(value,imeCounter,fieldCounter)
+        val ime=announcedIme ?: imeCounter
+        val field=announcedField ?: fieldCounter
+        // Without a reported selection, the cursor goes after the inserted text.
+        val selection=safeSelection ?: (value.length to value.length)
         val objectBytes=Wire.message(Wire.int(1,minOf(selection.first,selection.second)),Wire.int(2,maxOf(selection.first,selection.second)),Wire.string(3,value))
-        return Wire.bytes(21,Wire.message(Wire.int(1,imeCounter),Wire.int(2,fieldCounter),Wire.bytes(3,Wire.message(Wire.int(1,1),Wire.bytes(2,objectBytes)))))
+        return Wire.bytes(21,Wire.message(Wire.int(1,ime),Wire.int(2,field),Wire.bytes(3,Wire.message(Wire.int(1,1),Wire.bytes(2,objectBytes)))))
     }
     fun expire(session:Long,id:Long) { if(pending?.let { it.session==session && it.id==id }==true)fallback() }
     fun local(session:Long,value:TvImeValue,isComposing:Boolean,editRevision:Long=localRevision+1,baseVersion:Long=externalVersion):Boolean {
@@ -155,7 +161,16 @@ internal class AndroidImeSession {
             if(status==null)detach()
             else { show=receiveStatus(Wire.parse(status),true) }
         }
+        rememberAnnounced(fields)
         return show
+    }
+    private fun rememberAnnounced(fields:List<Wire.Field>) {
+        fun counter(status:ByteArray?) { status?.let(Wire::parse)?.firstOrNull { it.number==1 }?.let { announcedField=it.numberValue.toInt() } }
+        fields.firstOrNull { it.number==20 }?.bytes?.let(Wire::parse)?.let { inject ->
+            inject.nested(1).firstOrNull { it.number==1 }?.let { announcedIme=it.numberValue.toInt() }
+            counter(inject.firstOrNull { it.number==2 }?.bytes)
+        }
+        fields.firstOrNull { it.number==22 }?.bytes?.let(Wire::parse)?.let { request -> counter(request.firstOrNull { it.number==2 }?.bytes) }
     }
     private fun opaque(count:Int,start:Int,end:Int,show:Boolean):Boolean {
         if(!privateContext || show) {generation=epochs.incrementAndGet();localRevision=0;externalVersion++}

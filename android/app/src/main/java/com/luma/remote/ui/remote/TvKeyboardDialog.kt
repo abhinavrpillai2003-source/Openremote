@@ -35,15 +35,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-// Android key codes, so letters arrive like presses on a physical keyboard.
-private fun typingKeyCode(c:Char):Int?=when(c) {
-    in 'a'..'z' -> 29+(c-'a')
-    in '0'..'9' -> 7+(c-'0')
-    ' ' -> 62; ',' -> 55; '.' -> 56; '-' -> 69; '=' -> 70; ';' -> 74; '\'' -> 75
-    '/' -> 76; '@' -> 77; '+' -> 81; '#' -> 18; '*' -> 17
-    else -> null
-}
-
 @Composable internal fun TvKeyboardDialog(vm:RemoteViewModel,onDismiss:()->Unit) {
     val strings=LocalContext.current.resources
     val state by vm.remote.collectAsStateWithLifecycle()
@@ -124,15 +115,16 @@ private fun typingKeyCode(c:Char):Int?=when(c) {
             value=next;feedback=null
             if(keyMode) {
                 val common=previous.commonPrefixWith(next.text).length
-                val deletes=previous.length-common
+                // The TV treats the delete key as Back, so deletions stay on the phone.
+                if(previous.length>common)feedback="Delete it on the TV too: phone delete is not sent"
                 val added=next.text.substring(common)
-                val session=ime.session
                 scope.launch { typingLock.withLock {
                     var ok=true
-                    repeat(deletes) { ok=vm.typeKey(67) && ok }
-                    added.forEach { c ->
-                        val code=typingKeyCode(c)
-                        ok=(if(code!=null)vm.typeKey(code) else vm.text(c.toString(),session)) && ok
+                    // Digits work as key presses; everything else goes as text, like the Send button.
+                    Regex("[0-9]|[^0-9]+").findAll(added).forEach { part ->
+                        val digit=part.value.singleOrNull()?.takeIf { it in '0'..'9' }
+                        ok=(if(digit!=null)vm.typeKey(7+(digit-'0')) else vm.text(part.value)) && ok
+                        delay(120) // Give the TV time to report its new field counter.
                     }
                     if(!ok)feedback="Could not type on the TV"
                 } }
@@ -171,7 +163,7 @@ private fun typingKeyCode(c:Char):Int?=when(c) {
                         Text("Type live",Modifier.weight(1f),fontSize=13.sp)
                         Switch(typeLive,{typeLive=it;value=TextFieldValue();feedback=null})
                     }
-                    Text(if(keyMode)"Live typing: each letter goes to the TV" else strings.getString(when {
+                    Text(if(keyMode)"Live typing: text goes to the TV as you type" else strings.getString(when {
                         ime.mode==TvImeMode.CONFLICT -> R.string.ui_ime_conflict
                         ime.mode==TvImeMode.PRIVATE -> R.string.ui_ime_private_field
                         live && ime.pending -> R.string.ui_ime_waiting

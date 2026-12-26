@@ -14,6 +14,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
@@ -44,12 +46,13 @@ import com.luma.remote.ui.*
     val keyToken=remember { Any() }
     val touchToken=remember { Any() }
     fun feedback() { if(vm.haptics && hapticEnabled)haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+    var pressed by remember { mutableStateOf(false) }
     DisposableEffect(vm,lifecycle,command) {
         val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_PAUSE) { vm.stopHold(keyToken);vm.stopHold(touchToken) } }
         lifecycle.lifecycle.addObserver(observer)
         onDispose { lifecycle.lifecycle.removeObserver(observer);vm.stopHold(keyToken);vm.stopHold(touchToken) }
     }
-    Surface(modifier.semantics {
+    Surface(modifier.graphicsLayer { val scale=if(pressed)0.9f else 1f;scaleX=scale;scaleY=scale }.semantics {
         role=Role.Button; contentDescription=strings.label(command)
         onClick { feedback();vm.send(command);true }
     }.onKeyEvent { event ->
@@ -60,10 +63,10 @@ import com.luma.remote.ui.*
         } else false
     }.onFocusChanged { if(!it.isFocused)vm.stopHold(keyToken) }.focusable().pointerInput(vm,command) {
         detectTapGestures(onPress={
-            feedback();vm.startHold(touchToken,command)
-            try { tryAwaitRelease() } finally { vm.stopHold(touchToken) }
+            pressed=true;feedback();vm.startHold(touchToken,command)
+            try { tryAwaitRelease() } finally { pressed=false;vm.stopHold(touchToken) }
         })
-    },shape=shape,color=if(prominent)Accent else Panel,contentColor=if(prominent)Ink else MaterialTheme.colorScheme.onSurface) { Box(contentAlignment=Alignment.Center) { content() } }
+    },shape=shape,color=if(prominent) { if(pressed)Accent.copy(alpha=0.65f) else Accent } else { if(pressed)Accent.copy(alpha=0.4f) else Panel },contentColor=if(prominent)Ink else MaterialTheme.colorScheme.onSurface) { Box(contentAlignment=Alignment.Center) { content() } }
 }
 
 @Composable internal fun Dpad(vm:RemoteViewModel,caps:Capabilities,size:Dp,target:Dp=48.dp) {
@@ -80,7 +83,12 @@ import com.luma.remote.ui.*
         onDispose { lifecycle.lifecycle.removeObserver(observer);vm.stopHold(ringToken) }
     }
     val okRadius=if(size<200.dp)36.dp else 40.dp
-    Box(Modifier.size(size).clip(CircleShape).background(Brush.radialGradient(listOf(Raised,Panel))).border(1.dp,MaterialTheme.colorScheme.outline,CircleShape).pointerInput(vm,caps,okRadius) {
+    var ringPressed by remember { mutableStateOf<Command?>(null) }
+    val highlight=Accent.copy(alpha=0.22f)
+    Box(Modifier.size(size).clip(CircleShape).background(Brush.radialGradient(listOf(Raised,Panel))).drawBehind {
+        val start=when(ringPressed) { Command.RIGHT -> -45f; Command.DOWN -> 45f; Command.LEFT -> 135f; Command.UP -> 225f; else -> null }
+        if(start!=null)drawArc(highlight,start,90f,useCenter=true)
+    }.border(1.dp,MaterialTheme.colorScheme.outline,CircleShape).pointerInput(vm,caps,okRadius) {
         detectTapGestures(onPress={ position ->
             val radius=this@pointerInput.size.width/2f
             val dx=position.x-radius
@@ -89,14 +97,14 @@ import com.luma.remote.ui.*
             val command=GestureNavigation.direction(dx,dy)
             if(distance>okRadius.toPx() && distance<=radius && command in caps.commands) {
                 if(vm.haptics)haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                vm.startHold(ringToken,command)
-                try { tryAwaitRelease() } finally { vm.stopHold(ringToken) }
+                ringPressed=command;vm.startHold(ringToken,command)
+                try { tryAwaitRelease() } finally { ringPressed=null;vm.stopHold(ringToken) }
             }
         })
     },contentAlignment=Alignment.Center) {
         val directions=listOf(Triple(Command.UP,Icons.Outlined.KeyboardArrowUp,Alignment.TopCenter),Triple(Command.DOWN,Icons.Outlined.KeyboardArrowDown,Alignment.BottomCenter),Triple(Command.LEFT,Icons.Outlined.KeyboardArrowLeft,Alignment.CenterStart),Triple(Command.RIGHT,Icons.Outlined.KeyboardArrowRight,Alignment.CenterEnd))
         directions.forEach { (command,icon,alignment) -> if(command in caps.commands) {
-            RepeatingKey(vm,command,Modifier.align(alignment).padding(4.dp).size(target)) { Icon(icon,null,Modifier.size(30.dp),tint=MaterialTheme.colorScheme.onSurface) }
+            RepeatingKey(vm,command,Modifier.align(alignment).padding(4.dp).size(target)) { Icon(icon,null,Modifier.size(46.dp),tint=MaterialTheme.colorScheme.onSurface) }
         } }
         if(Command.OK in caps.commands) {
             RepeatingKey(vm,Command.OK,Modifier.size(if(size<200.dp)72.dp else 80.dp),prominent=true) { Text(strings.getString(R.string.ui_ok),fontSize=21.sp,fontWeight=FontWeight.Bold) }
