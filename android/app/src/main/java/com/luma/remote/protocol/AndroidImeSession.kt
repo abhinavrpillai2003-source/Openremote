@@ -99,8 +99,7 @@ internal class AndroidImeSession {
         require(value.isNotEmpty() && value.length<=1000 && ImeRanges.validText(value))
         val ime=announcedIme ?: imeCounter
         val field=announcedField ?: fieldCounter
-        // Without a reported selection, the cursor goes after the inserted text.
-        val selection=safeSelection ?: (value.length to value.length)
+        val selection=safeSelection ?: (value.length-1 to value.length-1)
         val objectBytes=Wire.message(Wire.int(1,minOf(selection.first,selection.second)),Wire.int(2,maxOf(selection.first,selection.second)),Wire.string(3,value))
         return Wire.bytes(21,Wire.message(Wire.int(1,ime),Wire.int(2,field),Wire.bytes(3,Wire.message(Wire.int(1,1),Wire.bytes(2,objectBytes)))))
     }

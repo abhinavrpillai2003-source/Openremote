@@ -289,6 +289,6 @@ class AndroidImeSessionTest {
     @Test fun unknownManualCounterOnlyConnectionKeepsLegacyCompatibility() {
         val s=AndroidImeSession();s.receive(batch())
         val body=Wire.parse(s.manualInsertion("abc")).nested(21);val op=body.nested(3).nested(2)
-        assertEquals(3,op.num(1));assertEquals(3,op.num(2));assertEquals(42,body.num(2))
+        assertEquals(2,op.num(1));assertEquals(2,op.num(2));assertEquals(42,body.num(2))
     }
 }
